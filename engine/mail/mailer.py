@@ -27,19 +27,33 @@ def _slugify(text: str) -> str:
 
 
 class Mailer:
-    def __init__(self, api_key: Optional[str] = None, from_email: Optional[str] = None, local_mode: Optional[bool] = None):
+    def __init__(
+        self,
+        api_key: Optional[str] = None,
+        from_email: Optional[str] = None,
+        local_mode: Optional[bool] = None,
+        gmail_webhook_url: Optional[str] = None,
+        gmail_webhook_secret: Optional[str] = None,
+    ):
         self.api_key = api_key if api_key is not None else os.getenv("RESEND_API_KEY", "")
         self.from_email = from_email or os.getenv("EMAIL_FROM", "SEO GPS <onboarding@resend.dev>")
-        
-        # Local mode detected if explicitly set, or if LOCAL_MODE env var is 1, or if API key is empty/dummy
+        self.gmail_webhook_url = (
+            gmail_webhook_url if gmail_webhook_url is not None else os.getenv("GMAIL_WEBHOOK_URL", "")
+        ).strip()
+        self.gmail_webhook_secret = (
+            gmail_webhook_secret if gmail_webhook_secret is not None else os.getenv("GMAIL_WEBHOOK_SECRET", "")
+        ).strip()
+
+        has_resend = bool(self.api_key) and not self.api_key.startswith("re_12345") and self.api_key != "dummy"
+        has_gmail_webhook = bool(self.gmail_webhook_url)
+
+        # Local mode detected if explicitly set, or if LOCAL_MODE env var is 1, or if no email provider is configured
         if local_mode is not None:
             self.local_mode = local_mode
         else:
             self.local_mode = (
                 os.getenv("LOCAL_MODE", "0") in ("1", "true", "True")
-                or not self.api_key
-                or self.api_key.startswith("re_12345")
-                or self.api_key == "dummy"
+                or (not has_resend and not has_gmail_webhook)
             )
 
         templates_dir = Path(__file__).resolve().parent / "templates"
@@ -87,14 +101,45 @@ class Mailer:
         return str(html_path)
 
     async def _deliver(self, recipients: List[str], subject: str, html: str, text: str, email_type: str) -> bool:
-        """Route to local outbox or live Resend."""
+        """Route to local outbox, free Gmail Apps Script Webhook, or Resend."""
         # Always save to local outbox if in local mode
         if self.local_mode:
             self._save_to_outbox(recipients, subject, html, text, email_type=email_type)
             print(f"[Mailer] [LOCAL OUTBOX] {email_type.upper()} sent to {recipients}: {subject}")
             return True
 
-        # Send via Resend REST API
+        # 1. Primary (free, zero-domain): Google Apps Script Gmail Webhook
+        if self.gmail_webhook_url:
+            try:
+                async with httpx.AsyncClient(timeout=20, follow_redirects=True) as client:
+                    res = await client.post(
+                        self.gmail_webhook_url,
+                        json={
+                            "token": self.gmail_webhook_secret,
+                            "to": recipients,
+                            "subject": subject,
+                            "html": html,
+                            "text": text,
+                            "fromName": "SEO GPS",
+                        },
+                    )
+                    try:
+                        data = res.json()
+                    except Exception:
+                        data = {}
+                    if res.status_code in (200, 201) and data.get("success") is True:
+                        print(f"[Mailer] Successfully sent {email_type} via Gmail Webhook for {recipients}")
+                        return True
+                    print(f"[Mailer] Gmail Webhook error ({res.status_code}): {res.text}")
+            except Exception as e:
+                print(f"[Mailer] Gmail Webhook exception: {e}")
+
+        # 2. Fallback: Resend REST API (if configured)
+        has_resend = bool(self.api_key) and not self.api_key.startswith("re_12345") and self.api_key != "dummy"
+        if not has_resend:
+            self._save_to_outbox(recipients, subject, html, text, email_type=email_type)
+            return False
+
         url = "https://api.resend.com/emails"
         headers = {
             "Authorization": f"Bearer {self.api_key}",
@@ -117,7 +162,7 @@ class Mailer:
                 else:
                     print(f"[Mailer] Resend API error ({res.status_code}): {res.text}")
                     if res.status_code == 403 and "verify a domain" in res.text:
-                        print("[Mailer] NOTICE: Resend sandbox restriction active ('onboarding@resend.dev'). Only the account owner (ismailelasiouty3@gmail.com) can receive test emails directly until a custom domain is verified at https://resend.com/domains.")
+                        print("[Mailer] NOTICE: Resend sandbox restriction active ('onboarding@resend.dev'). Configure GMAIL_WEBHOOK_URL (free, no domain required) or verify a custom domain at https://resend.com/domains.")
                     # Fallback to local outbox so mail is never lost
                     self._save_to_outbox(recipients, subject, html, text, email_type=email_type)
                     return False

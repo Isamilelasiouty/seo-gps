@@ -1014,10 +1014,12 @@ serve(async (req) => {
       }
     }
 
+    const gmailWebhookUrl = (Deno.env.get("GMAIL_WEBHOOK_URL") || "").trim();
+    const gmailWebhookSecret = (Deno.env.get("GMAIL_WEBHOOK_SECRET") || "").trim();
     const resendApiKey = Deno.env.get("RESEND_API_KEY");
-    if (!resendApiKey) {
+    if (!gmailWebhookUrl && !resendApiKey) {
       return new Response(
-        JSON.stringify({ success: false, error: "RESEND_API_KEY is not configured" }),
+        JSON.stringify({ success: false, error: "Neither GMAIL_WEBHOOK_URL nor RESEND_API_KEY is configured" }),
         { status: 500, headers: { ...corsHeaders, "Content-Type": "application/json" } }
       );
     }
@@ -1142,41 +1144,87 @@ serve(async (req) => {
       );
     }
 
-    const resendRes = await fetch("https://api.resend.com/emails", {
-      method: "POST",
-      headers: {
-        "Authorization": `Bearer ${resendApiKey}`,
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({
-        from: emailFrom,
-        to: [targetRecipient],
-        subject,
-        html: contentHtml,
-      }),
-    });
-
-    const resendData = await resendRes.json();
+    let delivered = false;
     let isSandboxRestriction = false;
+    let deliveryProvider = "none";
+    let deliveryError: string | undefined;
+    let deliveryId: string | undefined;
 
-    if (!resendRes.ok) {
-      const errMsg = resendData?.message || JSON.stringify(resendData);
-      if (resendRes.status === 403 || errMsg.includes("resend.com/domains") || errMsg.includes("testing emails")) {
-        isSandboxRestriction = true;
-        if (targetRecipient.toLowerCase() !== ownerEmail.toLowerCase()) {
-          await fetch("https://api.resend.com/emails", {
-            method: "POST",
-            headers: {
-              "Authorization": `Bearer ${resendApiKey}`,
-              "Content-Type": "application/json",
-            },
-            body: JSON.stringify({
-              from: emailFrom,
-              to: [ownerEmail],
-              subject: `[نسخة إسماعيل - طلب عميل] ${userName || targetRecipient} - ${subject}`,
-              html: contentHtml,
-            }),
-          });
+    // 1. Primary (free, zero-domain): Google Apps Script Gmail Webhook
+    if (gmailWebhookUrl) {
+      deliveryProvider = "gmail_webhook";
+      try {
+        const hookRes = await fetch(gmailWebhookUrl, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          redirect: "follow",
+          body: JSON.stringify({
+            token: gmailWebhookSecret,
+            to: targetRecipient,
+            subject,
+            html: contentHtml,
+            fromName: "SEO GPS",
+          }),
+        });
+        const hookText = await hookRes.text();
+        let hookData: any = {};
+        try {
+          hookData = JSON.parse(hookText);
+        } catch (_) {}
+
+        if (hookRes.ok && hookData?.success === true) {
+          delivered = true;
+          deliveryId = hookData?.id || `gmail-${Date.now()}`;
+        } else {
+          deliveryError = hookData?.error || `Gmail webhook returned HTTP ${hookRes.status}`;
+        }
+      } catch (hookErr: any) {
+        deliveryError = hookErr?.message || "Gmail webhook request failed";
+      }
+    }
+
+    // 2. Secondary / fallback: Resend REST API (requires verified domain for external recipients)
+    if (!delivered && resendApiKey) {
+      deliveryProvider = "resend";
+      const resendRes = await fetch("https://api.resend.com/emails", {
+        method: "POST",
+        headers: {
+          "Authorization": `Bearer ${resendApiKey}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          from: emailFrom,
+          to: [targetRecipient],
+          subject,
+          html: contentHtml,
+        }),
+      });
+
+      const resendData = await resendRes.json().catch(() => ({}));
+      if (resendRes.ok) {
+        delivered = true;
+        deliveryId = resendData?.id;
+        deliveryError = undefined;
+      } else {
+        const errMsg = resendData?.message || JSON.stringify(resendData);
+        deliveryError = errMsg;
+        if (resendRes.status === 403 || errMsg.includes("resend.com/domains") || errMsg.includes("testing emails")) {
+          isSandboxRestriction = true;
+          if (targetRecipient.toLowerCase() !== ownerEmail.toLowerCase()) {
+            await fetch("https://api.resend.com/emails", {
+              method: "POST",
+              headers: {
+                "Authorization": `Bearer ${resendApiKey}`,
+                "Content-Type": "application/json",
+              },
+              body: JSON.stringify({
+                from: emailFrom,
+                to: [ownerEmail],
+                subject: `[نسخة إسماعيل - تعذر الإرسال للعميل] ${userName || targetRecipient} - ${subject}`,
+                html: contentHtml,
+              }),
+            }).catch(() => {});
+          }
         }
       }
     }
@@ -1189,7 +1237,7 @@ serve(async (req) => {
         await supabase.from("email_logs").insert({
           recipient: targetRecipient,
           subject,
-          status: resendRes.ok || isSandboxRestriction ? "sent" : "failed",
+          status: delivered ? "sent" : "failed",
           deltas_count: criticalCount + warningCount,
         });
       }
@@ -1197,10 +1245,13 @@ serve(async (req) => {
 
     return new Response(
       JSON.stringify({
-        success: resendRes.ok || isSandboxRestriction,
+        success: delivered,
+        delivered,
+        provider: deliveryProvider,
         isSandboxRestriction,
+        error: delivered ? undefined : deliveryError,
         recipient: targetRecipient,
-        id: resendData?.id,
+        id: deliveryId,
       }),
       { status: 200, headers: { ...corsHeaders, "Content-Type": "application/json" } }
     );

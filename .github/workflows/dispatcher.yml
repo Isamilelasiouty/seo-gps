@@ -130,6 +130,8 @@ jobs:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
           RESEND_API_KEY: ${{ secrets.RESEND_API_KEY }}
+          GMAIL_WEBHOOK_URL: ${{ secrets.GMAIL_WEBHOOK_URL }}
+          GMAIL_WEBHOOK_SECRET: ${{ secrets.GMAIL_WEBHOOK_SECRET }}
           FRONTEND_URL: "https://isamilelasiouty.github.io/seo-gps"
           PROJECT_DATA: ${{ toJson(matrix.project) }}
         run: |

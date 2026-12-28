@@ -265,10 +265,10 @@ export const QuickAuditPage: React.FC<QuickAuditPageProps> = ({
               cannibalizationCount: resultData.cannibalization?.length ?? 0,
             },
           });
-          if (!error && (data?.success || data?.id)) {
-            sentEmail = true;
-          } else if (data?.isSandboxRestriction) {
+          if (data?.isSandboxRestriction) {
             isSandboxBlocked = true;
+          } else if (!error && data?.success && data?.delivered !== false) {
+            sentEmail = true;
           }
         } catch (e) {}
       }

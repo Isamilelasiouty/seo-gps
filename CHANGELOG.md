@@ -5,6 +5,13 @@ All notable changes to the **SEO GPS** project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.1.2] - 2026-12-28
+### Added
+- **Free Zero-Domain Gmail Delivery (`GMAIL_WEBHOOK_URL` / `GMAIL_WEBHOOK_SECRET`)**: Added optional Google Apps Script Web App webhook support as the primary email transport in both `supabase/functions/send-audit-report/index.ts` and `engine/mail/mailer.py`, wired into `.github/workflows/dispatcher.yml` and documented in `.env.example`.
+
+### Fixed
+- **Honest Email Delivery Reporting**: `send-audit-report` now returns `success: false` / `delivered: false` and logs `status: 'failed'` when Resend blocks external recipients under sandbox mode (`onboarding@resend.dev`) instead of falsely reporting success. Updated `AdminAnalyticsPage.tsx`, `QuickAuditPage.tsx`, and `SiteReportPage.tsx` to display exact delivered / sandbox-blocked / failed counts.
+
 ## [2.1.1] - 2026-12-27
 ### Fixed
 - **Live Sign-In `Invalid API key` Regression (`frontend/src/lib/supabase.ts`)**: Replaced dynamic `import.meta.env[key]` lookup inside `getEnvVar` with static `import.meta.env.VITE_SUPABASE_URL` / `import.meta.env.VITE_SUPABASE_ANON_KEY` references so Vite injects GitHub Actions secrets at build time instead of falling back to `'demo-anon-key'`, while keeping `metaEnv` guarding so Node.js config loading (`vite.config.ts`) stays safe.

@@ -298,12 +298,12 @@ export const SiteReportPage: React.FC<SiteReportPageProps> = ({
             cannibalizationCount: reportData.section_cannibalization?.clusters?.length ?? 0,
           },
         });
-        if (!error && (data?.success || data?.id)) {
+        if (data?.isSandboxRestriction) {
+          isSandboxBlocked = true;
+          sent = false;
+        } else if (!error && data?.success && data?.delivered !== false) {
           sent = true;
           deliveredId = data?.id;
-          if (data?.isSandboxRestriction) {
-            isSandboxBlocked = true;
-          }
         }
       } catch (err) {}
     }

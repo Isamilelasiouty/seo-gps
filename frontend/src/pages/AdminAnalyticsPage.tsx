@@ -52,7 +52,7 @@ export const AdminAnalyticsPage: React.FC = () => {
 
   // Broadcast Announcement State
   const [isBroadcastOpen, setIsBroadcastOpen] = useState(false);
-  const [broadcastStatus, setBroadcastStatus] = useState<'idle' | 'sending' | 'success' | 'error'>('idle');
+  const [broadcastStatus, setBroadcastStatus] = useState<'idle' | 'sending' | 'success' | 'partial' | 'error'>('idle');
   const [broadcastMsg, setBroadcastMsg] = useState('');
   const [broadcastSubject, setBroadcastSubject] = useState(
     isAr
@@ -119,23 +119,65 @@ export const AdminAnalyticsPage: React.FC = () => {
 
     try {
       if (supabase) {
+        let deliveredCount = 0;
+        let sandboxBlockedCount = 0;
+        let failedCount = 0;
+
         for (const sub of targetSubscribers) {
-          await supabase.functions.invoke('send-audit-report', {
-            body: {
-              type: 'broadcast_announcement',
-              recipient: sub.email,
-              userName: sub.name,
-              customSubject: broadcastSubject,
-              customMessage: customIntro,
-            },
-          });
+          try {
+            const { data, error } = await supabase.functions.invoke('send-audit-report', {
+              body: {
+                type: 'broadcast_announcement',
+                recipient: sub.email,
+                userName: sub.name,
+                customSubject: broadcastSubject,
+                customMessage: customIntro,
+              },
+            });
+
+            const actuallyDelivered =
+              !error &&
+              data?.isSandboxRestriction !== true &&
+              data?.delivered !== false &&
+              data?.success === true;
+
+            if (actuallyDelivered) {
+              deliveredCount += 1;
+            } else if (data?.isSandboxRestriction) {
+              sandboxBlockedCount += 1;
+            } else {
+              failedCount += 1;
+            }
+          } catch (_) {
+            failedCount += 1;
+          }
         }
-        setBroadcastStatus('success');
-        setBroadcastMsg(
-          isAr
-            ? `تم إرسال الإشعار بنجاح إلى ${targetSubscribers.length} مشترك مسجل.`
-            : `Update announcement successfully delivered to ${targetSubscribers.length} subscribers.`
-        );
+
+        const total = targetSubscribers.length;
+        const notDelivered = sandboxBlockedCount + failedCount;
+
+        if (deliveredCount === total && total > 0) {
+          setBroadcastStatus('success');
+          setBroadcastMsg(
+            isAr
+              ? `تم تسليم الإشعار بنجاح إلى ${deliveredCount} من أصل ${total} مشترك.`
+              : `Update announcement delivered to ${deliveredCount} of ${total} subscribers.`
+          );
+        } else if (deliveredCount > 0) {
+          setBroadcastStatus('partial');
+          setBroadcastMsg(
+            isAr
+              ? `وصل الإشعار فعلياً إلى ${deliveredCount} فقط من أصل ${total} مشترك. تعذر الإرسال إلى ${notDelivered} (${sandboxBlockedCount > 0 ? `${sandboxBlockedCount} محجوب بسبب قيود Resend Sandbox` : ''}${sandboxBlockedCount > 0 && failedCount > 0 ? '، ' : ''}${failedCount > 0 ? `${failedCount} خطأ إرسال` : ''}). لتفعيل الإرسال لكل الإيميلات مجاناً بدون دومين، أضف GMAIL_WEBHOOK_URL في إعدادات Supabase.`
+              : `Delivered to only ${deliveredCount} of ${total} subscribers. ${notDelivered} failed (${sandboxBlockedCount} blocked by Resend sandbox, ${failedCount} errors). Set GMAIL_WEBHOOK_URL in Supabase secrets for free zero-domain delivery.`
+          );
+        } else {
+          setBroadcastStatus('error');
+          setBroadcastMsg(
+            isAr
+              ? `لم يتم تسليم الإشعار لأي مشترك (${notDelivered} فشل${sandboxBlockedCount > 0 ? `، منها ${sandboxBlockedCount} محجوبة بسبب Resend Sandbox` : ''}). أضف GMAIL_WEBHOOK_URL مجاناً بدون دومين أو وثّق دومين في Resend.`
+              : `No emails were delivered (${notDelivered} failed, ${sandboxBlockedCount} blocked by Resend sandbox). Configure GMAIL_WEBHOOK_URL (free, no domain) or verify a domain on Resend.`
+          );
+        }
       }
     } catch (err: any) {
       setBroadcastStatus('error');
@@ -495,18 +537,38 @@ export const AdminAnalyticsPage: React.FC = () => {
               </button>
             </div>
 
-            {broadcastStatus === 'success' ? (
-              <div className="p-6 bg-emerald-50 border border-emerald-200 rounded-2xl text-center space-y-3">
-                <div className="w-12 h-12 rounded-full bg-emerald-100 text-emerald-600 flex items-center justify-center mx-auto">
-                  <Check className="w-6 h-6" />
+            {broadcastStatus === 'success' || broadcastStatus === 'partial' ? (
+              <div className={`p-6 border rounded-2xl text-center space-y-3 ${
+                broadcastStatus === 'success'
+                  ? 'bg-emerald-50 border-emerald-200'
+                  : 'bg-amber-50 border-amber-200'
+              }`}>
+                <div className={`w-12 h-12 rounded-full flex items-center justify-center mx-auto ${
+                  broadcastStatus === 'success'
+                    ? 'bg-emerald-100 text-emerald-600'
+                    : 'bg-amber-100 text-amber-600'
+                }`}>
+                  {broadcastStatus === 'success' ? (
+                    <Check className="w-6 h-6" />
+                  ) : (
+                    <AlertCircle className="w-6 h-6" />
+                  )}
                 </div>
-                <h4 className="font-black text-emerald-800 text-sm">
-                  {isAr ? 'تم إرسال البريد بنجاح!' : 'Broadcast Dispatched Successfully!'}
+                <h4 className={`font-black text-sm ${
+                  broadcastStatus === 'success' ? 'text-emerald-800' : 'text-amber-800'
+                }`}>
+                  {broadcastStatus === 'success'
+                    ? (isAr ? 'تم تسليم البريد بنجاح!' : 'Broadcast Delivered Successfully!')
+                    : (isAr ? 'تم الإرسال بشكل جزئي فقط' : 'Partial Delivery Only')}
                 </h4>
-                <p className="text-xs text-emerald-700">{broadcastMsg}</p>
+                <p className={`text-xs ${
+                  broadcastStatus === 'success' ? 'text-emerald-700' : 'text-amber-800'
+                }`}>{broadcastMsg}</p>
                 <button
                   onClick={() => setIsBroadcastOpen(false)}
-                  className="px-6 py-2 rounded-xl bg-emerald-600 text-white font-bold text-xs"
+                  className={`px-6 py-2 rounded-xl text-white font-bold text-xs ${
+                    broadcastStatus === 'success' ? 'bg-emerald-600' : 'bg-amber-600'
+                  }`}
                 >
                   {isAr ? 'إغلاق' : 'Close'}
                 </button>
